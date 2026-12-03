@@ -58,11 +58,11 @@ Under **Accounts → Account backup**, select **Export backup** to download a ZI
 - **Relays.** Personal and shared relay switches are independent. When no personal relay is active, shared relays can handle Guardian control requests after HTTP 451. VPN traffic travels through Mozilla's tunnel.
 - **Advanced settings.** Use **Settings** to configure an upstream SOCKS5 proxy, core DNS, split routing and connection limits. Use **Test DNS** or **Test route** to check your settings.
 
-In connection settings, **Test relay** checks the current relay address and reports DNS and TLS stages. Core 1.0.18 adds fallback TLS routes for relay connection failures while preserving **Require ECH**.
+In connection settings, **Test relay** checks the current relay address and reports DNS and TLS stages. In advanced settings, choose SOCKS5, HTTP CONNECT, or automatic detection for the upstream proxy and test it before saving.
 
 ## Update or remove
 
-The application version is `5.8.20-r1` (5.8.20, revision 1). Both LuCI and the updater compare revisions, so `r2` is newer than `r1`. To upgrade from an older updater that does not recognize revision suffixes, rerun the installer and choose **Install / Repair**.
+The application version is `5.9.12-r1` (5.9.12, revision 1). Both LuCI and the updater compare revisions, so `r2` is newer than `r1`. To upgrade from an older updater that does not recognize revision suffixes, rerun the installer and choose **Install / Repair**.
 
 - **Upgrade from 1.0.2 to 1.0.3.** Run the installation command again over SSH and choose **2 (Update)** to upgrade both the interface and the core. To upgrade from LuCI 1.0.2, use **Update now** in both the **ffvpn** and **Core** cards. Refresh LuCI after the update.
 - **From 1.0.3 onward.** To upgrade to 1.0.4, update both the app and the core. In **Updates**, you can update both components together, or check, update and reinstall each separately. To update only the core, select **Check for updates** and then **Update now** in the **Core** card. The app and core have independent version numbers. Updating may briefly interrupt the connection.

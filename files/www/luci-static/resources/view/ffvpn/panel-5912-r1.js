@@ -3,11 +3,11 @@
 'require rpc';
 'require ui';
 'require poll';
-'require ffvpn.i18n-5820-r1 as i18n';
+'require ffvpn.i18n-5912-r1 as i18n';
 'require ffvpn.theme as themeUI';
 'require ffvpn.flags as flags';
 'require ffvpn.logs as logText';
-'require ffvpn.advanced as advanced';
+'require ffvpn.advanced-5912-r1 as advanced';
 
 var callStatus = rpc.declare({object:'luci.ffvpn', method:'status', expect:{}});
 var callConnectionCheck=rpc.declare({object:'luci.ffvpn',method:'connection_check',params:['site'],expect:{}});
@@ -429,15 +429,20 @@ return view.extend({
     })])])
    ]);
   }
-  function saveSettings(edit){
-   var pending=settingsSave.then(getSettings).then(function(cfg){
-    edit(cfg);
-    return write('/settings',{config:cfg},'PUT').then(function(r){
-     if(!r.saved)throw new Error(t('Could not save the core settings.'));
-    });
+  function applySettings(action){
+   var pending=settingsSave.then(action).then(function(r){
+    if(!r.saved)throw new Error(t('Could not save the core settings.'));
    });
    settingsSave=pending.catch(function(){});
    return pending;
+  }
+  function saveSettings(edit){
+   return applySettings(function(){
+    return getSettings().then(function(cfg){
+     edit(cfg);
+     return write('/settings',{config:cfg},'PUT');
+    });
+   });
   }
   function baseOptions(connection){
     return getSettings().then(function(cfg){
@@ -533,7 +538,12 @@ return view.extend({
     var panel=E('div');
     content.appendChild(panel);
     return getSettings().then(function(cfg){
-     if(panel.isConnected)advanced.render(panel,cfg,{save:saveSettings,read:callAPI,write:write,button:button,card:card,note:note,select:select});
+     if(panel.isConnected)advanced.render(panel,cfg,{save:saveSettings,read:callAPI,write:write,button:button,card:card,note:note,select:select,
+      reset:function(){
+       return applySettings(function(){return write('/settings/reset');}).then(function(){
+        if(current==='Settings')return show('Settings');
+       });
+      }});
     });
    }else if(tab==='Accounts'){
     content.appendChild(E('p',{},t('Multiple Mozilla accounts are supported. Accounts are tried in priority order when quota runs low.')));
@@ -556,7 +566,7 @@ return view.extend({
     var locations=E('div',{'class':'ff-server-list'});content.appendChild(E('div',{'class':'ff-actions'},[
      button('Recommended',function(){return write('/location',{country:'REC'}).then(status);}),
      button('Fastest',function(){return write('/location',{country:'fastest'}).then(status);}),
-     button('Measure latency',function(){return write('/locations/ping').then(function(){return show('Servers');});})
+     button('Measure latency',function(){return write('/locations/ping',{fresh:true}).then(function(){if(current==='Servers')return show('Servers');});})
     ]));content.appendChild(locations);
     return callAPI('/locations').then(checked).then(function(r){(r.locations||[]).forEach(function(l){var name=countryName(l.code,l.name);locations.appendChild(E('section',{'class':'mk-card ff-server-row'},[
      E('h3',{'class':'ff-server-name'},[flag(l.code,name),E('span',{},name)]),l.ping_ms?E('bdi',{'class':'ff-server-ping '+(l.ping_ms>3000?'ff-ping-brown':l.ping_ms>2500?'ff-ping-red':l.ping_ms>2000?'ff-ping-orange':l.ping_ms>1500?'ff-ping-yellow':'ff-ping-green'),dir:'auto'},(i18n.get()==='fa'?[E('bdi',{dir:'ltr'},Number(l.ping_ms).toLocaleString('fa')),E('span',{},'م‌ثانیه')]:formatLatency(l.ping_ms))):E('span'),button('Select',function(){return write('/location',{country:l.code}).then(function(){rememberCountry(l.code,l.name);return status();});})

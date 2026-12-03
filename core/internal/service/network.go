@@ -15,10 +15,13 @@ import (
 
 	"github.com/armanlife/firefox-vpn-client/core/internal/config"
 	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
+	"github.com/armanlife/firefox-vpn-client/core/internal/evasion"
 	"github.com/armanlife/firefox-vpn-client/core/internal/guardian"
 	"github.com/armanlife/firefox-vpn-client/core/internal/hellosplit"
 	"github.com/armanlife/firefox-vpn-client/core/internal/logx"
+	"github.com/armanlife/firefox-vpn-client/core/internal/proxy"
 	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
+	"github.com/armanlife/firefox-vpn-client/core/internal/warp"
 )
 
 const apiRelayDialTimeout = 20 * time.Second
@@ -63,14 +66,50 @@ func configureDNS(cfg config.DNS) error {
 // server-list, geo-file, and flag requests are affected; the VPN traffic
 // keeps talking to Mozilla's proxy directly. n.APIRelayECH hides the
 // relay's name with Encrypted Client Hello (echDialer).
+// lastWarpOnly and lastWarpAlways are network.warp_only and
+// network.warp_always as configureAPIRelay last applied them.
+var lastWarpOnly, lastWarpAlways atomic.Bool
+
 func configureAPIRelay(n config.Network) error {
 	hellosplit.Set(n.HelloSplit)
-	proxyAddress := n.UpstreamProxyInUse()
-	if err := resolver.SetUpstreamProxy(proxyAddress, n.UpstreamProxyUsername, n.UpstreamProxyPassword); err != nil {
+	if err := proxy.SetEdge(n.Edge); err != nil {
+		return fmt.Errorf("network.edge: %w", err)
+	}
+	if lastWarpOnly.Swap(warpOnly(n)) != warpOnly(n) {
+		// In or out of WARP alone: the next connection decides again.
+		warpActive.Store(false)
+	}
+	if lastWarpAlways.Swap(warpAlways(n)) != warpAlways(n) {
+		// In or out of "always through WARP": back on Automatic, the next
+		// connection tries directly first again, instead of staying on the
+		// WARP the other mode used. The engine keeps running, and is used
+		// at once when the direct connection does not get through.
+		warpActive.Store(false)
+	}
+	if !warpWanted(n) && !warpOnly(n) {
+		// Turned off, or an upstream proxy took its place.
+		warpActive.Store(false)
+		warp.Default.Stop()
+	}
+	proxyKind, proxyAddress, username, password, viaWarp := warpRoute(n)
+	if err := resolver.SetUpstreamProxy(proxyKind, proxyAddress, username, password); err != nil {
 		return err
 	}
-	if proxyAddress != "" {
-		logx.Info("connections to Mozilla and the control plane go through the upstream proxy=%s", proxyAddress)
+	// The sites the routing rules send through WARP alone (routing.warp),
+	// and UDP: to the ports Mozilla does not carry (calls), or all of it
+	// when WARP alone is used.
+	if viaWarp {
+		proxy.SetWarpDial(warpDialer(proxyAddress))
+		proxy.SetWarpUDP(warpUDPOpener(proxyAddress), warpOnly(n))
+	} else {
+		proxy.SetWarpDial(nil)
+		proxy.SetWarpUDP(nil, false)
+	}
+	switch {
+	case viaWarp:
+		logx.Info("connections to Mozilla and the control plane go through WARP socks=%s", proxyAddress)
+	case proxyAddress != "":
+		logx.Info("connections to Mozilla and the control plane go through the upstream proxy=%s kind=%s", proxyAddress, proxyKind)
 	}
 	raw := strings.TrimSpace(n.APIRelayInUse())
 	if raw != "" {
@@ -81,7 +120,10 @@ func configureAPIRelay(n config.Network) error {
 	// An enabled personal relay takes precedence. Turning it off must not
 	// disable the independently configured shared Guardian-only fallback.
 	guardian.SetRegionRecovery(nil)
-	if n.SharedRelayInUse() &&
+	// A build that cannot authorize a pooled request must not even fetch the
+	// node list: it would never be served. Only an official build can, so a
+	// copy assembled from this repository alone simply goes without.
+	if n.SharedRelayInUse() && evasion.Authorize(http.MethodGet, "health") != nil &&
 		(controlplane.UsesDefaultTransport() || controlplane.Transport() == apiRelayTransport) {
 		pool := newAutomaticRelays(n)
 		guardian.SetRegionRecovery(func(req *http.Request) (*http.Response, error) {
@@ -161,7 +203,13 @@ type relayFallback struct {
 	network    string
 }
 
+// AllowsRenewalTunnel keeps the configured API relay available as a fallback.
+func (*relayFallback) AllowsRenewalTunnel() bool { return true }
+
 func (t *relayFallback) RoundTrip(req *http.Request) (*http.Response, error) {
+	if guardian.UsesTokenRoutes(req) {
+		return guardian.DoTokenRoutes(req, t.tryGuardianRelay)
+	}
 	first, second := http.RoundTripper(t.direct), http.RoundTripper(t.relay)
 	if t.relayFirst() {
 		first, second = second, first
@@ -184,6 +232,11 @@ func (t *relayFallback) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("%w; %s: %w", err, t.relay.relay.Host, retryErr)
 	}
 	return retry, retryErr
+}
+
+func (t *relayFallback) tryGuardianRelay(req *http.Request) (*http.Response, error) {
+	resp, _, err := t.try(t.relay, req)
+	return resp, err
 }
 
 // try sends req through rt. why is set when another way may be tried: the

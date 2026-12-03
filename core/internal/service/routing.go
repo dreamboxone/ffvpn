@@ -32,10 +32,15 @@ const routingCheckInterval = time.Hour
 // routingState is the daemon's routing: the router built from the
 // settings and the lists, and the state of the list updates.
 type routingState struct {
-	mu        sync.Mutex
-	router    *routing.Router
-	err       string // why routing is on but not working
-	updating  bool
+	mu       sync.Mutex
+	router   *routing.Router
+	err      string // why routing is on but not working
+	updating bool
+	// refetch asks the update loop for one download even though the lists
+	// look current: they are on disk and fresh, but a rule cannot find its
+	// tag in them, so they are the wrong lists however they got there.
+	// Cleared when that download is attempted, so it cannot loop.
+	refetch   bool
 	lastCheck time.Time
 	lastErr   string
 	wake      chan struct{}
@@ -80,7 +85,7 @@ func (d *Daemon) applyRouting(cfg config.Routing) {
 	var router *routing.Router
 	var problem string
 	if cfg.Enabled {
-		built, err := routing.New(routing.Config{Dir: d.paths.RoutingDir, Direct: cfg.Direct, Block: cfg.Block, ResolveDomains: cfg.ResolveDomains})
+		built, err := routing.New(routing.Config{Dir: d.paths.RoutingDir, Direct: cfg.Direct, Block: cfg.Block, Warp: cfg.Warp, ResolveDomains: cfg.ResolveDomains})
 		if err != nil {
 			problem = err.Error()
 			logx.Warn("routing is on but everything goes through the proxy until its lists load err=%s", problem)
@@ -91,7 +96,22 @@ func (d *Daemon) applyRouting(cfg config.Routing) {
 	}
 	d.routing.mu.Lock()
 	d.routing.router, d.routing.err = router, problem
+	// Lists that are present and current but miss a tag a rule needs are
+	// the wrong lists: the source record may be absent, so the usual
+	// staleness and source checks both say there is nothing to do, and
+	// routing would stay broken until the files simply aged out. Ask for
+	// one download instead.
+	needsLists := problem != "" && router == nil
+	if needsLists {
+		d.routing.refetch = true
+	}
 	d.routing.mu.Unlock()
+	if needsLists {
+		select {
+		case d.routing.wake <- struct{}{}:
+		default:
+		}
+	}
 	if engine := d.currentEngine(); engine != nil {
 		engine.routed.SetRouter(router)
 	}
@@ -142,9 +162,10 @@ func tunnelDeadEnd(ip netip.Addr) bool {
 }
 
 // TunnelAllowsUDP reports whether the VPN sends UDP to host:port to the proxy:
-// DNS, which the proxy answers itself; a port the VPN carries (VPNUDPPorts); or
-// a destination the routing sends directly. An address that is not on the
-// internet (the local network, multicast) never is, nor one that leads nowhere.
+// DNS, which the proxy answers itself; a port the VPN carries (VPNUDPPorts),
+// or any port while WARP carries the connections; or a destination the
+// routing sends directly. An address that is not on the internet (the local
+// network, multicast) never is, nor one that leads nowhere.
 func (d *Daemon) TunnelAllowsUDP(host, port string) bool {
 	if port == proxy.DNSPort {
 		return true
@@ -160,6 +181,11 @@ func (d *Daemon) TunnelAllowsUDP(host, port string) bool {
 			if uint16(n) >= r.From && uint16(n) <= r.To {
 				return true
 			}
+		}
+		// While WARP carries the connections, UDP to any port goes through
+		// it (calls); QUIC keeps to tun.quic, as through Mozilla.
+		if proxy.WarpCarriesUDP() && (n != 443 || d.config().Tun.QUIC) {
+			return true
 		}
 	}
 	r := d.currentRouter()
@@ -178,6 +204,20 @@ func (d *Daemon) VPNUDPPorts() []proxy.PortRange {
 		return ports
 	}
 	return slices.DeleteFunc(ports, func(r proxy.PortRange) bool { return r.From == 443 && r.To == 443 })
+}
+
+// TunUDPPorts are the UDP ports the computer's TUN sends to the core: those
+// the VPN carries (VPNUDPPorts), or, while WARP carries the connections,
+// every one but QUIC's (443, unless tun.quic): calls and games on other
+// ports go through WARP (TunnelAllowsUDP decides each packet again).
+func (d *Daemon) TunUDPPorts() []proxy.PortRange {
+	if !proxy.WarpCarriesUDP() {
+		return d.VPNUDPPorts()
+	}
+	if d.config().Tun.QUIC {
+		return []proxy.PortRange{{From: 1, To: 65535}}
+	}
+	return []proxy.PortRange{{From: 1, To: 442}, {From: 444, To: 65535}}
 }
 
 func (d *Daemon) currentRouter() *routing.Router {
@@ -200,7 +240,12 @@ func (d *Daemon) wakeRouting() {
 func (d *Daemon) runRoutingUpdates() {
 	for {
 		cfg := d.config().Routing
-		if cfg.Enabled && (routing.Due(d.paths.RoutingDir, cfg.UpdateInterval.Duration(), routingFiles(cfg)) ||
+		d.routing.mu.Lock()
+		refetch := d.routing.refetch
+		d.routing.refetch = false
+		d.routing.mu.Unlock()
+		if cfg.Enabled && (refetch ||
+			routing.Due(d.paths.RoutingDir, cfg.UpdateInterval.Duration(), routingFiles(cfg)) ||
 			routing.SourceChanged(d.paths.RoutingDir, cfg.GeoSiteURL, cfg.GeoIPURL) ||
 			(appListsWanted && routing.AppListDue(d.paths.RoutingDir, cfg.Region, cfg.UpdateInterval.Duration()))) {
 			_ = d.updateRoutingLists()

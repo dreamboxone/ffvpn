@@ -16,6 +16,8 @@ import tempfile
 p = argparse.ArgumentParser()
 p.add_argument('--assets', type=pathlib.Path, required=True)
 p.add_argument('--apk', required=True)
+architectures = json.loads(pathlib.Path('build/architectures.json').read_text())
+p.add_argument('--arch', choices=architectures, action='append', help='Package only the specified architecture')
 a = p.parse_args()
 # Package directories must remain traversable regardless of the signing
 # process's private-key umask. The signing key is outside this staging tree.
@@ -68,7 +70,7 @@ def tar_bytes(root):
     return gzip.compress(stream.getvalue(), mtime=0)
 
 
-for arch in json.loads(pathlib.Path('build/architectures.json').read_text()):
+for arch in a.arch or architectures:
     with tempfile.TemporaryDirectory(prefix='ffvpn-package-') as temp:
         work = pathlib.Path(temp)
         root = work / 'root'

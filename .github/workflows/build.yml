@@ -83,9 +83,35 @@ jobs:
             dist/release/*.tar.gz
           if-no-files-found: error
           retention-days: 14
+  warp:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the Google WiFi SDK and Rust target
+        run: |
+          set -eu
+          sdk=openwrt-sdk-25.12.5-ipq40xx-chromium_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst
+          curl --fail --location --retry 5 "https://downloads.openwrt.org/releases/25.12.5/targets/ipq40xx/chromium/$sdk" -o "$RUNNER_TEMP/warp-sdk.tar.zst"
+          echo "09fec3a23a8cac4156bc976550a71542abdf0abf7e9aba0a6e869b9c0184e637  $RUNNER_TEMP/warp-sdk.tar.zst" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/warp-sdk"
+          tar --zstd -xf "$RUNNER_TEMP/warp-sdk.tar.zst" -C "$RUNNER_TEMP/warp-sdk" --strip-components=1
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev
+          rustup toolchain install 1.99.1 --profile minimal --target armv7-unknown-linux-musleabihf
+      - name: Build and package the optional WARP engine
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.1'
+        run: |
+          sh build/package-aether.sh "$RUNNER_TEMP/warp-sdk" dist/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffvpn-warp
+          path: dist/release/aether-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
-    needs: [test, build]
+    needs: [test, build, warp]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

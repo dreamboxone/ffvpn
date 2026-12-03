@@ -7,7 +7,7 @@ import sys
 
 root = pathlib.Path(__file__).resolve().parents[1]
 subprocess.run(['python3',str(root/'build/assets.py')],check=True)
-for path in [root/'install.sh', root/'test/network.sh', *list((root/'files/usr/libexec/ffvpn').glob('*')), root/'files/usr/libexec/rpcd/luci.ffvpn', root/'files/etc/init.d/ffvpn']:
+for path in [root/'install.sh', root/'test/network.sh', *list((root/'build').glob('*.sh')), *list((root/'files/usr/libexec/ffvpn').glob('*')), root/'files/usr/libexec/rpcd/luci.ffvpn', root/'files/etc/init.d/ffvpn']:
     subprocess.run(['sh', '-n', str(path)], check=True)
 for path in (root/'files').rglob('*.json'):
     json.loads(path.read_text())
@@ -24,8 +24,10 @@ for path in extension.glob('*.js'):
 for name in ('signin.js', 'relay.js'):
     subprocess.run(['node', str(root/'test'/name)], check=True)
 subprocess.run([sys.executable, str(root/'test/versions.py')], check=True)
-assert (root/'CORE_VERSION').read_text().strip() == (root/'files/usr/share/ffvpn/core-version').read_text().strip()
-assert (root/'VERSION').read_text().strip() == (root/'files/usr/share/ffvpn/version').read_text().strip()
+for source, installed in [('CORE_VERSION', 'core-version'), ('VERSION', 'version')]:
+    version = (root/source).read_bytes()
+    assert b'\r' not in version and version.endswith(b'\n'), source
+    assert version == (root/'files/usr/share/ffvpn'/installed).read_bytes(), installed
 for lang in ('en','zh','ru'):
     assert (root/f'README.{lang}.md').is_file()
 subprocess.run(['shellcheck', '-S', 'error', str(root/'install.sh'), *map(str,(root/'files/usr/libexec/ffvpn').glob('*')),str(root/'files/usr/libexec/rpcd/luci.ffvpn')],check=True)

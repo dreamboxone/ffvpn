@@ -43,8 +43,10 @@ for name in sorted(expected):
     subprocess.run([a.usign, '-S', '-m', str(manifest), '-s', str(a.key), '-x', signature], check=True)
     subprocess.run([a.usign, '-V', '-m', str(manifest), '-p', 'files/usr/share/ffvpn/release.pub', '-x', signature], check=True)
 subprocess.run([sys.executable, 'build/native.py', '--assets', str(a.assets), '--apk', a.apk], check=True)
+warp_archives = list(a.assets.glob('aether-*-openwrt-arm_cortex-a7_neon-vfpv4.tar.gz'))
+assert len(warp_archives) == 1, 'Expected one Google WiFi WARP archive'
 for package in sorted(a.assets.iterdir()):
-    if package.suffix not in ('.ipk', '.apk'):
+    if package.suffix not in ('.ipk', '.apk') and package not in warp_archives:
         continue
     signature = str(package) + '.sig'
     subprocess.run([a.usign, '-S', '-m', str(package), '-s', str(a.key), '-x', signature], check=True)

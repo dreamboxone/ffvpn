@@ -1,6 +1,6 @@
 'use strict';
 'require baseclass';
-'require ffvpn.i18n-5820-r1 as i18n';
+'require ffvpn.i18n-5912-r1 as i18n';
 
 var t=i18n.t;
 
@@ -22,8 +22,9 @@ function lines(input){
 
 return baseclass.extend({
  render:function(panel,cfg,ui){
-  function save(label,edit){
+  function save(label,edit,confirm){
    return ui.button(label,function(anchor){
+    if(confirm&&!confirm())return;
     return ui.save(edit).then(function(){ui.note(t('Saved'),false,anchor);});
    });
   }
@@ -32,22 +33,59 @@ return baseclass.extend({
 
   var enabled=toggle(cfg.network.upstream_proxy_enabled);
   var proxy=text(cfg.network.upstream_proxy), user=text(cfg.network.upstream_proxy_username), password=text(cfg.network.upstream_proxy_password,'password');
+  var kind=ui.select([['','Automatic'],['socks5','SOCKS5'],['http','HTTP CONNECT']],cfg.network.upstream_proxy_type||'',function(){});
+  var edge=text(cfg.network.edge);
+  var proxyResult=E('pre',{'class':'ff-details',hidden:true,dir:'ltr',role:'status'});
   var ech=ui.select([['on','Automatic'],['require','Require ECH'],['off','Off']],cfg.network.api_relay_ech||'on',function(){});
   var echSource=text(cfg.network.api_relay_ech_config);
-  panel.appendChild(ui.card('Upstream SOCKS5 and relay',[
-   E('p',{},t('Upstream SOCKS5 carries the core connection to Mozilla. HTTP/3 uses HTTP/2 while this proxy is active.')),
-   grid([field('Enable upstream SOCKS5',enabled),field('SOCKS5 address (host:port)',proxy),field('SOCKS5 username',user),
-    field('SOCKS5 password',password),field('Relay ECH',ech),field('Relay ECH hostname or key',echSource)]),
+  var connectionCard=ui.card('Upstream proxy and relay',[
+   E('p',{},t('The upstream proxy carries the core connection to Mozilla. HTTP/3 uses HTTP/2 while this proxy is active.')),
+   grid([field('Enable upstream proxy',enabled),field('Upstream proxy type',kind),field('Proxy address (host:port)',proxy),
+    field('Proxy username',user),field('Proxy password',password),field('Mozilla edge IP or CIDR',edge),
+    field('Relay ECH',ech),field('Relay ECH hostname or key',echSource)]),
    actions([save('Save connection settings',function(latest){
     var network=latest.network;
     network.upstream_proxy_enabled=enabled.checked;
+    network.upstream_proxy_type=kind.value;
     network.upstream_proxy=proxy.value.trim();
     network.upstream_proxy_username=user.value;
     network.upstream_proxy_password=password.value;
+    network.edge=edge.value.trim();
     network.api_relay_ech=ech.value;
     network.api_relay_ech_config=echSource.value.trim();
-   })])
-  ]));
+   }),ui.button('Test upstream proxy',function(){
+    proxyResult.hidden=false;
+    proxyResult.textContent=t('Testing upstream proxy…');
+    return ui.write('/upstream-proxy/test',{
+     type:kind.value,address:proxy.value.trim(),username:user.value,password:password.value
+    }).then(function(r){
+     proxyResult.textContent=[t(r.ok?'Upstream proxy test passed':'Upstream proxy test failed'),
+      (r.kinds||[]).join(', '),r.ip,r.country,r.ms!=null?r.ms+' ms':'',r.stage].filter(Boolean).join(' · ');
+    }).catch(function(e){
+     proxyResult.textContent=t('Upstream proxy test failed');
+     throw e;
+    });
+   }),ui.button('Reset connection settings',function(){
+    if(!window.confirm(t('Restore the default connection and DNS settings?')))return;
+    return ui.reset();
+   })]),proxyResult
+  ]);
+  panel.appendChild(connectionCard);
+
+  ui.read('/warp').then(function(warp){
+   if(!warp.available||!connectionCard.isConnected)return;
+   var network=cfg.network;
+   var mode=ui.select([['off','Off'],['auto','Automatic fallback'],['always','Always via WARP'],['only','WARP only']],
+    network.warp_only?'only':!network.warp_enabled?'off':network.warp_always?'always':'auto',function(){});
+   panel.insertBefore(ui.card('WARP',[
+    grid([field('WARP mode',mode)]),
+    actions([save('Save WARP settings',function(latest){
+     latest.network.warp_enabled=mode.value!=='off';
+     latest.network.warp_always=mode.value==='always';
+     latest.network.warp_only=mode.value==='only';
+    },function(){return mode.value!=='only'||window.confirm(t('Route traffic through WARP alone and disable Mozilla and UDP forwarding?'));})])
+   ]),connectionCard.nextSibling);
+  }).catch(function(e){if(connectionCard.isConnected)ui.note(e.message,true,connectionCard);});
 
   var servers=list(cfg.dns.servers), fallback=toggle(cfg.dns.fallback_to_system), dnsResult=E('pre',{'class':'ff-details',hidden:true,dir:'ltr'});
   panel.appendChild(ui.card('Core DNS',[
