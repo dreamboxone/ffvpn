@@ -60,12 +60,20 @@ Under **Accounts → Account backup**, select **Export backup** to download a ZI
 
 In connection settings, **Test relay** checks the current relay address and reports DNS and TLS stages. In advanced settings, choose SOCKS5, HTTP CONNECT, or automatic detection for the upstream proxy and test it before saving.
 
+### WARP and routing priority
+
+- Place a compatible `aether` executable beside `ffvpn-core` and refresh LuCI to open **Settings → WARP**. FFVPN provides a separate Aether archive for Google WiFi (`arm_cortex-a7_neon-vfpv4`).
+- Choose Off, Automatic fallback, Always via WARP to Mozilla, or WARP only. Advanced settings include SNI, a fixed gateway (`IP:port`), gateway IP version, handshake fragmentation, scan mode, TLS fingerprint, HTTP/2 or HTTP/3, QUIC noise, and the tunnel MTU (576–1500 bytes, automatic 1280). **Test WARP** reports the exit IP and latency.
+- Under **Settings → Split routing → WARP routing**, select Telegram, Instagram, WhatsApp, YouTube, or enter custom rules. While WARP carries connections, it can also handle TCP and UDP ports that Mozilla does not support.
+- **Always through the proxy** takes priority over Block, Direct and WARP lists. Enter one domain, IP, CIDR, GeoSite or GeoIP rule per line and check the result with **Test route**.
+- In **Servers**, **Use WARP for now** lasts until you choose another location, turn off the proxy, or restart the core. Mozilla latency tests are disabled in WARP-only mode. The Servers page identifies measurements made through WARP.
+
 ## Update or remove
 
-The application version is `5.9.12-r1` (5.9.12, revision 1). Both LuCI and the updater compare revisions, so `r2` is newer than `r1`. To upgrade from an older updater that does not recognize revision suffixes, rerun the installer and choose **Install / Repair**.
+The application version is `5.10.6-r1` and the core version is `1.0.24`. To upgrade from an older updater that does not recognize revision suffixes, rerun the installer and choose **Install / Repair**.
 
 - **Upgrade from 1.0.2 to 1.0.3.** Run the installation command again over SSH and choose **2 (Update)** to upgrade both the interface and the core. To upgrade from LuCI 1.0.2, use **Update now** in both the **ffvpn** and **Core** cards. Refresh LuCI after the update.
-- **From 1.0.3 onward.** To upgrade to 1.0.4, update both the app and the core. In **Updates**, you can update both components together, or check, update and reinstall each separately. To update only the core, select **Check for updates** and then **Update now** in the **Core** card. The app and core have independent version numbers. Updating may briefly interrupt the connection.
+- For the new LuCI options, update the app and core together in **Updates**. You can also check, update or reinstall each component separately. Updating may briefly interrupt the connection.
 - FFVPN publishes OpenWrt-compatible core builds in its own signed releases. A core update becomes available in LuCI when FFVPN publishes the corresponding package. The updater downloads the complete archive and verifies its signature and SHA-256 hashes.
 - To remove a script installation, run the command again and choose **3 (Remove)**. FFVPN restores its routing changes and leaves account data in `/etc/ffvpn/core`.
 

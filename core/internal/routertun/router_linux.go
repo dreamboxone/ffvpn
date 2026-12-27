@@ -4,13 +4,17 @@ package routertun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sagernet/netlink"
@@ -33,7 +37,7 @@ const (
 
 // Run owns the adapter and its routing policy for as long as the helper
 // process runs. The listener and Mozilla connection stay in the main core.
-func Run(ctx context.Context, lan string, mtu int, cleanup bool) (err error) {
+func Run(ctx context.Context, dataDir, lan string, mtu int, cleanup bool) (err error) {
 	lock, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
@@ -65,6 +69,11 @@ func Run(ctx context.Context, lan string, mtu int, cleanup bool) (err error) {
 		return err
 	}
 	handler := relay{ctx: ctx, dial: dial, slots: make(chan struct{}, 256)}
+	ports := udpPolicy{
+		tokenPath: filepath.Join(dataDir, "local-api.token"),
+		client:    &http.Client{Transport: &http.Transport{}, Timeout: 250 * time.Millisecond},
+	}
+	defer ports.client.CloseIdleConnections()
 	dev, err := tunstack.Open(tunstack.Config{
 		Name:         interfaceName,
 		Inet4:        netip.MustParsePrefix("198.18.0.1/30"),
@@ -73,7 +82,7 @@ func Run(ctx context.Context, lan string, mtu int, cleanup bool) (err error) {
 		MTU:          uint32(mtu),
 		Handler: tunstack.Handler{
 			TCP:     handler.tcp,
-			TakeUDP: func(_, dst netip.AddrPort) bool { return udpAllowed(dst) },
+			TakeUDP: func(_, dst netip.AddrPort) bool { return ports.allows(ctx, dst) },
 			UDP:     handler.udp,
 		},
 	})
@@ -154,8 +163,51 @@ func (r relay) tcp(flow *tunstack.Flow) {
 	tun.Relay(downstream, upstream)
 }
 
-func udpAllowed(dst netip.AddrPort) bool {
-	return dst.Port() == 53 || proxy.UDPPortAllowed(strconv.Itoa(int(dst.Port())))
+type udpPolicy struct {
+	tokenPath string
+	client    *http.Client
+	mu        sync.Mutex
+	checkedAt time.Time
+	warp      bool
+}
+
+func (p *udpPolicy) allows(ctx context.Context, dst netip.AddrPort) bool {
+	if dst.Port() == 53 || proxy.UDPPortAllowed(strconv.Itoa(int(dst.Port()))) {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if time.Since(p.checkedAt) > 2*time.Second {
+		p.checkedAt = time.Now()
+		p.warp = p.warpActive(ctx)
+	}
+	return p.warp
+}
+
+// The main core makes the final per-destination decision, including split
+// routing and the WARP port setting. Leave the prefilter open while it
+// can send UDP through WARP, even if only certain destinations qualify.
+func (p *udpPolicy) warpActive(ctx context.Context) bool {
+	token, err := os.ReadFile(p.tokenPath)
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:10820/api/status", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("X-Local-Token", strings.TrimSpace(string(token)))
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var status struct {
+		Warp struct {
+			Active bool `json:"active"`
+		} `json:"warp"`
+	}
+	return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&status) == nil && status.Warp.Active
 }
 
 func (r relay) udp(flow *tunstack.PacketFlow) {
@@ -196,7 +248,7 @@ func (r relay) udp(flow *tunstack.PacketFlow) {
 		if err != nil {
 			return
 		}
-		if udpAllowed(dest) && assoc.Send(dest.String(), buffer[:n]) != nil {
+		if assoc.Send(dest.String(), buffer[:n]) != nil {
 			return
 		}
 	}

@@ -36,7 +36,7 @@ func main() {
 	}
 	if *lanTun != "" || *tunCleanup {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err := routertun.Run(ctx, *lanTun, *tunMTU, *tunCleanup)
+		err := routertun.Run(ctx, *dir, *lanTun, *tunMTU, *tunCleanup)
 		cancel()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

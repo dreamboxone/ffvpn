@@ -3,11 +3,11 @@
 'require rpc';
 'require ui';
 'require poll';
-'require ffvpn.i18n-5912-r1 as i18n';
+'require ffvpn.i18n-5106-r1 as i18n';
 'require ffvpn.theme as themeUI';
 'require ffvpn.flags as flags';
 'require ffvpn.logs as logText';
-'require ffvpn.advanced-5912-r1 as advanced';
+'require ffvpn.advanced-5106-r1 as advanced';
 
 var callStatus = rpc.declare({object:'luci.ffvpn', method:'status', expect:{}});
 var callConnectionCheck=rpc.declare({object:'luci.ffvpn',method:'connection_check',params:['site'],expect:{}});
@@ -35,6 +35,18 @@ function errorMessage(message){
 }
 function checked(result) { if (result && result.error) throw new Error(result.error); return result || {}; }
 function write(path, body, method) { return callWrite(method || 'POST', path, JSON.stringify(body || {})).then(checked); }
+function runDiagnostic(anchor, kind) {
+ var path='/diagnostics/'+kind, deadline=Date.now()+250000;
+ function receive(reply){
+  if(reply.state==='done')return reply.result||{};
+  if(reply.state!=='running'||Date.now()>=deadline)throw new Error(t('Could not complete the diagnostic.'));
+  if(!anchor.isConnected)return;
+  return new Promise(function(resolve){window.setTimeout(resolve,1500);}).then(function(){
+   return callAPI(path).then(checked).then(receive);
+  });
+ }
+ return write(path).then(receive);
+}
 function getSettings() {
  return write('/settings',{},'GET').then(function(r){
   if(!r.config||!r.config.network||!r.config.proxy)throw new Error(t('Could not read the core settings. Check the FFVPN service.'));
@@ -208,7 +220,8 @@ return view.extend({
      homeFields.latency.replaceChildren(state.enabled&&(exit.latency_ms>0||test.total_ms>0)?formatLatency(exit.latency_ms||test.total_ms):'—');
      if(proxy.country_code)rememberCountry(proxy.country_code,proxy.country_name);
      else if(!lastCountry)rememberCountry(core.selection,core.selection_name);
-     if(lastCountry){homeFields.country.textContent=countryName(lastCountry.code,lastCountry.name);homeFields.orb.replaceChildren(flag(lastCountry.code,homeFields.country.textContent));}
+     if(core.warp&&core.warp.only){homeFields.country.textContent=t('WARP only');homeFields.orb.replaceChildren(icon('Globe'));}
+     else if(lastCountry){homeFields.country.textContent=countryName(lastCountry.code,lastCountry.name);homeFields.orb.replaceChildren(flag(lastCountry.code,homeFields.country.textContent));}
      if(homeFields.rate)homeFields.rate.textContent='↓ '+formatKB((core.traffic||{}).down_rate)+' '+(i18n.get()==='fa'?'کیلوبایت/ثانیه':'KB/s')+' · ↑ '+formatKB((core.traffic||{}).up_rate)+' '+(i18n.get()==='fa'?'کیلوبایت/ثانیه':'KB/s');
      callUsage().then(function(data){usageData=data;renderUsage();}).catch(function(){});
     }
@@ -538,7 +551,7 @@ return view.extend({
     var panel=E('div');
     content.appendChild(panel);
     return getSettings().then(function(cfg){
-     if(panel.isConnected)advanced.render(panel,cfg,{save:saveSettings,read:callAPI,write:write,button:button,card:card,note:note,select:select,
+     if(panel.isConnected)advanced.render(panel,cfg,{save:saveSettings,read:callAPI,write:write,job:runDiagnostic,button:button,card:card,note:note,select:select,
       reset:function(){
        return applySettings(function(){return write('/settings/reset');}).then(function(){
         if(current==='Settings')return show('Settings');
@@ -563,14 +576,68 @@ return view.extend({
     content.appendChild(accountBox);
     return showAccounts();
    }else if(tab==='Servers'){
-    var locations=E('div',{'class':'ff-server-list'});content.appendChild(E('div',{'class':'ff-actions'},[
-     button('Recommended',function(){return write('/location',{country:'REC'}).then(status);}),
-     button('Fastest',function(){return write('/location',{country:'fastest'}).then(status);}),
-     button('Measure latency',function(){return write('/locations/ping',{fresh:true}).then(function(){if(current==='Servers')return show('Servers');});})
-    ]));content.appendChild(locations);
-    return callAPI('/locations').then(checked).then(function(r){(r.locations||[]).forEach(function(l){var name=countryName(l.code,l.name);locations.appendChild(E('section',{'class':'mk-card ff-server-row'},[
-     E('h3',{'class':'ff-server-name'},[flag(l.code,name),E('span',{},name)]),l.ping_ms?E('bdi',{'class':'ff-server-ping '+(l.ping_ms>3000?'ff-ping-brown':l.ping_ms>2500?'ff-ping-red':l.ping_ms>2000?'ff-ping-orange':l.ping_ms>1500?'ff-ping-yellow':'ff-ping-green'),dir:'auto'},(i18n.get()==='fa'?[E('bdi',{dir:'ltr'},Number(l.ping_ms).toLocaleString('fa')),E('span',{},'م‌ثانیه')]:formatLatency(l.ping_ms))):E('span'),button('Select',function(){return write('/location',{country:l.code}).then(function(){rememberCountry(l.code,l.name);return status();});})
-    ]));});});
+    var locations=E('div',{'class':'ff-server-list'});
+    var measured=E('p',{'class':'mk-muted',role:'status'});
+    function chooseLocation(country,name){
+     return write('/location',{country:country}).then(function(){
+      if(name)rememberCountry(country,name);
+      if(locations.isConnected)return refreshLocations().then(status);
+     });
+    }
+    var measure=button('Measure latency',function(anchor){
+     measured.textContent=t('Measuring latency…');
+     return callAPI('/diagnostics/ping').then(function(job){
+      return job&&job.state?runDiagnostic(anchor,'ping'):write('/locations/ping',{fresh:true});
+     }).then(function(){
+      if(locations.isConnected)return refreshLocations();
+     }).catch(function(err){
+      measured.textContent='';
+      throw err;
+     });
+    });
+    var temporaryWarp=button('Use WARP for now',function(){return chooseLocation('warp');});
+    var warpTest=button('Test WARP',function(anchor){
+     return runDiagnostic(anchor,'warp').then(function(r){
+      if(!r)return;
+      var details=[t(r.ok?'WARP test passed':'WARP test failed'),r.ip,r.colo_city||r.colo,r.country,
+       r.ms?r.ms+' ms':'',r.error].filter(Boolean).join(' · ');
+      note(details,!r.ok,anchor);
+     });
+    });
+    temporaryWarp.hidden=warpTest.hidden=true;
+    content.appendChild(E('div',{'class':'ff-actions'},[
+     button('Recommended',function(){return chooseLocation('REC');}),
+     button('Fastest',function(){return chooseLocation('fastest');}),
+     temporaryWarp,measure,warpTest
+    ]));
+    content.appendChild(measured);
+    content.appendChild(locations);
+    function refreshLocations(){
+     return Promise.all([callAPI('/locations').then(checked),callAPI('/warp').catch(function(){return {};})]).then(function(values){
+      if(!locations.isConnected)return;
+      var r=values[0], warp=values[1]||{};
+      temporaryWarp.hidden=warpTest.hidden=!warp.available||!Array.isArray(warp.ways);
+      temporaryWarp.setAttribute('aria-pressed',String(!!warp.chosen));
+      temporaryWarp.classList.toggle('primary',!!warp.chosen);
+      measure.ffBusy=measure.disabled=!!warp.only;
+      measured.textContent=warp.only?t('WARP only is active'):r.pinged_through_warp?t('Latency measured through WARP'):'';
+      var rows=(r.locations||[]).slice().sort(function(a,b){
+       if(!!a.recommended!==!!b.recommended)return a.recommended?-1:1;
+       return (a.ping_ms||Infinity)-(b.ping_ms||Infinity)||
+        countryName(a.code,a.name).localeCompare(countryName(b.code,b.name),i18n.get());
+      });
+      locations.replaceChildren.apply(locations,rows.map(function(l){
+       var name=countryName(l.code,l.name);
+       var delay=l.ping_ms?E('bdi',{'class':'ff-server-ping '+(l.ping_ms>3000?'ff-ping-brown':l.ping_ms>2500?'ff-ping-red':l.ping_ms>2000?'ff-ping-orange':l.ping_ms>1500?'ff-ping-yellow':'ff-ping-green'),dir:'auto'},(i18n.get()==='fa'?[E('bdi',{dir:'ltr'},Number(l.ping_ms).toLocaleString('fa')),E('span',{},'م‌ثانیه')]:formatLatency(l.ping_ms))):
+        E('span',{'class':'mk-muted',title:l.ping_error||''},l.ping_error?t('Latency test failed'):'');
+       return E('section',{'class':'mk-card ff-server-row'},[
+        E('h3',{'class':'ff-server-name'},[flag(l.code,name),E('span',{},name)]),delay,
+        button('Select',function(){return chooseLocation(l.code,l.name);})
+       ]);
+      }));
+     });
+    }
+    return refreshLocations();
    }else if(tab==='Updates'){
     updateText=E('pre',{'class':'ff-details',style:'display:none'});
     function updateButton(label,component,action){var b=button(label,function(anchor){

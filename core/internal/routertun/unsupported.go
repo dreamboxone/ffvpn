@@ -9,6 +9,6 @@ import (
 
 const Supported = false
 
-func Run(context.Context, string, int, bool) error {
+func Run(context.Context, string, string, int, bool) error {
 	return errors.New("this core was built without Linux LAN TUN support")
 }

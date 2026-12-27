@@ -60,6 +60,8 @@ const (
 // everyone out) or it is signed out.
 type dashboardServer struct {
 	luciBackup luciBackupTransfer
+	luciWarp   luciDiagnostic
+	luciPing   luciDiagnostic
 	d          *Daemon
 
 	mu       sync.Mutex
@@ -246,6 +248,10 @@ func (s *dashboardServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/warp", s.handleWarp)
 	mux.HandleFunc("POST /api/warp/test", s.handleWarpTest)
 	mux.HandleFunc("POST /api/warp/clear", s.handleWarpClear)
+	mux.HandleFunc("GET /api/diagnostics/warp", s.handleLuCIWarp)
+	mux.HandleFunc("POST /api/diagnostics/warp", s.handleLuCIWarp)
+	mux.HandleFunc("GET /api/diagnostics/ping", s.handleLuCIPing)
+	mux.HandleFunc("POST /api/diagnostics/ping", s.handleLuCIPing)
 	mux.HandleFunc("GET /api/edges", s.handleEdges)
 	mux.HandleFunc("POST /api/location", s.handleSetLocation)
 	mux.HandleFunc("POST /api/dns/test", s.handleDNSTest)

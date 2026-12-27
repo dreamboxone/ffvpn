@@ -1,6 +1,6 @@
 'use strict';
 'require baseclass';
-'require ffvpn.i18n-5912-r1 as i18n';
+'require ffvpn.i18n-5106-r1 as i18n';
 
 var t=i18n.t;
 
@@ -72,18 +72,81 @@ return baseclass.extend({
   ]);
   panel.appendChild(connectionCard);
 
-  ui.read('/warp').then(function(warp){
+  var warpStatus=ui.read('/warp');
+  warpStatus.then(function(warp){
    if(!warp.available||!connectionCard.isConnected)return;
    var network=cfg.network;
    var mode=ui.select([['off','Off'],['auto','Automatic fallback'],['always','Always via WARP'],['only','WARP only']],
     network.warp_only?'only':!network.warp_enabled?'off':network.warp_always?'always':'auto',function(){});
+   var supportsAdvanced=Array.isArray(warp.ways);
+   var sni=text(network.warp_sni), endpoint=text(network.warp_endpoint);
+   sni.setAttribute('list','ffvpn-warp-sni');
+   sni.placeholder=t('Automatic');
+   endpoint.placeholder=t('Automatic');
+   var sniList=E('datalist',{id:'ffvpn-warp-sni'},(warp.sni_names||[]).map(function(name){
+    return E('option',{value:name});
+   }));
+   var mtu=text(network.warp_mtu||'','number');
+   mtu.min=576;
+   mtu.max=1500;
+   mtu.placeholder='1280';
+   var choices={
+    warp_way:['sni','plain','fragment','fragment-fine'],
+    warp_ip:['v4','v6','both'],
+    warp_scan:['turbo','balanced','thorough','verified','ironclad'],
+    warp_fingerprint:['chrome','firefox'],
+    warp_transport:['h3'],
+    warp_noize:['off','light','firewall','balanced','gfw','aggressive']
+   };
+   var labels={warp_way:'WARP handshake mode',warp_ip:'WARP gateway IP version',
+    warp_scan:'WARP scan mode',warp_fingerprint:'TLS fingerprint',
+    warp_transport:'WARP transport',warp_noize:'QUIC noise profile'};
+   var names={sni:'SNI',plain:'Plain',fragment:'Fragment', 'fragment-fine':'Fine fragmentation',
+    v4:'IPv4',v6:'IPv6',both:'IPv4 and IPv6',h3:'HTTP/3',off:'Off'};
+   var options={};
+   var advancedFields=Object.keys(choices).map(function(key){
+    var values=choices[key];
+    if(key==='warp_way'&&warp.ways&&warp.ways.length)values=warp.ways;
+    options[key]=ui.select([['',key==='warp_transport'?'HTTP/2':'Automatic']].concat(values.map(function(value){
+     return [value,names[value]||value];
+    })),network[key]||'',function(){});
+    return field(labels[key],options[key]);
+   });
+   var warping=E('p',{role:'status'}), warpLog=E('pre',{'class':'ff-details',dir:'ltr'});
+   function showWarp(info){
+    warping.textContent=[t(info.starting?'WARP is starting':info.ready?'WARP is ready':'WARP is idle'),info.sni].filter(Boolean).join(' · ');
+    warpLog.textContent=(info.lines||[]).join('\n');
+   }
+   function readWarp(){return ui.read('/warp').then(showWarp);}
+   showWarp(warp);
    panel.insertBefore(ui.card('WARP',[
-    grid([field('WARP mode',mode)]),
+    grid([field('WARP mode',mode)]),warping,
+    E('details',{hidden:!supportsAdvanced},[E('summary',{},t('Advanced WARP settings')),
+     grid([field('WARP server name (SNI)',sni),sniList,field('WARP gateway (IP:port)',endpoint),
+      field('WARP tunnel MTU',mtu)].concat(advancedFields)),
+     E('p',{'class':'mk-muted'},t('QUIC noise applies to HTTP/3. An empty WARP MTU uses 1280 bytes.'))]),
     actions([save('Save WARP settings',function(latest){
+     if(mtu.value&&!mtu.checkValidity())throw new Error(t('WARP MTU must be between 576 and 1500.'));
      latest.network.warp_enabled=mode.value!=='off';
      latest.network.warp_always=mode.value==='always';
      latest.network.warp_only=mode.value==='only';
-    },function(){return mode.value!=='only'||window.confirm(t('Route traffic through WARP alone and disable Mozilla and UDP forwarding?'));})])
+     if(!supportsAdvanced)return;
+     latest.network.warp_sni=sni.value.trim();
+     latest.network.warp_endpoint=endpoint.value.trim();
+     latest.network.warp_mtu=Number(mtu.value);
+     Object.keys(options).forEach(function(key){latest.network[key]=options[key].value;});
+    },function(){return mode.value!=='only'||window.confirm(t('Route traffic through WARP alone?'));}),
+    ui.button('Test WARP',function(anchor){
+     return (supportsAdvanced?ui.job(anchor,'warp'):ui.write('/warp/test')).then(function(r){
+      if(!r)return;
+      ui.note([t(r.ok?'WARP test passed':'WARP test failed'),r.ip,r.colo_city||r.colo,r.country,
+       r.ms?r.ms+' ms':'',r.error].filter(Boolean).join(' · '),!r.ok,anchor);
+      return readWarp();
+     });
+    }),ui.button('Refresh WARP status',readWarp),ui.button('Clear WARP log',function(){
+     return ui.write('/warp/clear').then(readWarp);
+    })]),
+    E('details',{},[E('summary',{},t('WARP log')),warpLog])
    ]),connectionCard.nextSibling);
   }).catch(function(e){if(connectionCard.isConnected)ui.note(e.message,true,connectionCard);});
 
@@ -110,19 +173,35 @@ return baseclass.extend({
   ]));
 
   var routing=cfg.routing, routeEnabled=toggle(routing.enabled), resolve=toggle(routing.resolve_domains);
-  var direct=list(routing.direct), block=list(routing.block);
+  var direct=list(routing.direct), block=list(routing.block), forced=list(routing.proxy);
+  var customWarp=list(routing.warp), warpPorts=toggle(routing.warp_other_ports);
+  var services={telegram:'Telegram',instagram:'Instagram',whatsapp:'WhatsApp',youtube:'YouTube'};
+  var warpServices={};
+  var warpFields=Object.keys(services).map(function(key){
+   warpServices[key]=toggle((routing.warp_services||[]).indexOf(key)>=0);
+   return field(services[key],warpServices[key]);
+  });
+  var warpRules=E('details',{hidden:true},[E('summary',{},t('WARP routing')),
+   grid(warpFields.concat([field('Custom WARP rules',customWarp),field('Use WARP for ports Mozilla does not support',warpPorts)]))]);
+  warpStatus.then(function(warp){warpRules.hidden=!warp.available||!Array.isArray(warp.ways);}).catch(function(){});
   var region=ui.select([['','Private networks'],['ir','Iran'],['cn','China'],['ru','Russia'],
    ['af','Afghanistan'],['tr','Turkey'],['id','Indonesia'],['br','Brazil']],routing.region,function(){});
   var geoSite=text(routing.geosite_url,'url'), geoIP=text(routing.geoip_url,'url'), interval=text(routing.update_interval);
   var routeTarget=text(''), routeResult=E('pre',{'class':'ff-details',hidden:true,dir:'ltr'}), routeState=E('p',{role:'status'});
   var routeCard=ui.card('Split routing',[
-   E('p',{},t('Rules apply to traffic that reaches FFVPN. A block rule takes priority over a direct rule. Enter one domain, IP address, CIDR, geosite or geoip rule per line.')),
+   E('p',{},t('Proxy rules take priority over other lists. Enter one domain, IP address, CIDR, geosite or geoip rule per line.')),
    grid([field('Enable split routing',routeEnabled),field('Direct routing region',region),field('Resolve domains for IP rules',resolve),
-    field('Direct rules',direct),field('Block rules',block),field('GeoSite list URL',geoSite),field('GeoIP list URL',geoIP),field('List refresh interval',interval)]),
+    field('Always through the proxy',forced),field('Direct rules',direct),field('Block rules',block),
+    field('GeoSite list URL',geoSite),field('GeoIP list URL',geoIP),field('List refresh interval',interval)]),warpRules,
    actions([ui.button('Save routing settings',function(anchor){
     return ui.save(function(latest){
      Object.assign(latest.routing,{enabled:routeEnabled.checked,region:region.value,resolve_domains:resolve.checked,
-      direct:lines(direct),block:lines(block),geosite_url:geoSite.value.trim(),geoip_url:geoIP.value.trim(),update_interval:interval.value.trim()});
+      direct:lines(direct),block:lines(block),proxy:lines(forced),geosite_url:geoSite.value.trim(),geoip_url:geoIP.value.trim(),update_interval:interval.value.trim()});
+     if(!warpRules.hidden){
+      latest.routing.warp=lines(customWarp);
+      latest.routing.warp_services=Object.keys(warpServices).filter(function(key){return warpServices[key].checked;});
+      latest.routing.warp_other_ports=warpPorts.checked;
+     }
     }).then(function(){
      ui.note(t('Saved'),false,anchor);
      return refreshRouting(true);
@@ -137,7 +216,7 @@ return baseclass.extend({
     return ui.write('/routing/test',{target:routeTarget.value.trim()}).then(function(r){
      if(!r.route)throw new Error(t('Could not test the route.'));
      routeResult.hidden=false;
-     var routeLabels={direct:'Direct route',proxy:'Mozilla tunnel',block:'Blocked route'};
+     var routeLabels={direct:'Direct route',proxy:'Mozilla tunnel',warp:'WARP',block:'Blocked route'};
      routeResult.textContent=[t(routeLabels[r.route]||r.route),r.rule,r.resolved,r.note,
       r.port_refused?t('Mozilla does not carry this port.'):''].filter(Boolean).join('\n');
     });
@@ -150,7 +229,9 @@ return baseclass.extend({
     if(!routeCard.isConnected)return;
     if(!r||typeof r.enabled!=='boolean')throw new Error(r&&r.error||t('Could not read the routing status.'));
     if(syncRules)direct.value=(r.direct||[]).join('\n');
-    routeState.textContent=r.updating?t('Downloading routing lists'):r.last_error||r.error||r.summary||'';
+    var missing=r.missing_tags||[];
+    routeState.textContent=r.updating?t('Downloading routing lists'):[r.last_error||r.error||r.summary,
+     missing.length?t('Missing routing tags')+' · '+missing.join(', '):''].filter(Boolean).join(' · ');
     if(r.updating)refreshTimer=window.setTimeout(function(){
      if(routeCard.isConnected)refreshRouting(false).catch(function(e){ui.note(e.message,true,routeState);});
     },2000);
